@@ -1,0 +1,28 @@
+{
+  "name": "funny-chat-3d",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently \"npm:dev -w @funny-chat/server\" \"npm:dev -w @funny-chat/web\"",
+    "dev:server": "npm run dev -w @funny-chat/server",
+    "dev:web": "npm run dev -w @funny-chat/web",
+    "build": "npm run build -ws",
+    "typecheck": "npm run typecheck -ws",
+    "lint": "npm run lint -ws",
+    "format": "prettier --write .",
+    "seed": "npm run seed -w @funny-chat/server"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "devDependencies": {
+    "@typescript-eslint/eslint-plugin": "^8.18.2",
+    "@typescript-eslint/parser": "^8.18.2",
+    "concurrently": "^9.1.0",
+    "eslint": "^9.17.0",
+    "prettier": "^3.4.2",
+    "typescript": "^5.7.2"
+  }
+}
