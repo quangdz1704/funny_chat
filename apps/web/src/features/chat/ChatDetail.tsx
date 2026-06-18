@@ -1,8 +1,8 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Info, Send, Smile } from 'lucide-react';
-import type { ChatMessage, ConversationSummary, Paginated } from '@funny-chat/shared';
+import type { ChatMessage, ConversationSummary } from '@funny-chat/shared';
 import { Button } from '../../components/Button';
 import { getSocket } from '../../lib/socket';
 import { makeTempId } from '../../lib/time';
@@ -12,55 +12,58 @@ import { conversationKeys, useMessages } from './queries';
 import { getConversationAvatar, getConversationTitle } from './Sidebar';
 import { Avatar } from '../../components/Avatar';
 import { MessageList } from './MessageList';
+import { appendOrReplaceMessage, removeTempMessage } from './messageCache';
+
+const EMPTY_TYPING_USERS: string[] = [];
 
 export function ChatDetail({ conversation }: { conversation?: ConversationSummary }) {
   const queryClient = useQueryClient();
   const currentUser = useSessionStore((state) => state.user);
   const setGroupInfoOpen = useUIStore((state) => state.setGroupInfoOpen);
-  const typingUsers = useUIStore((state) => (conversation ? state.typingByConversation[conversation.id] ?? [] : []));
+  const typingUsers = useUIStore((state) =>
+    conversation ? state.typingByConversation[conversation.id] ?? EMPTY_TYPING_USERS : EMPTY_TYPING_USERS,
+  );
   const setTyping = useUIStore((state) => state.setTyping);
   const [content, setContent] = useState('');
   const typingTimer = useRef<number | undefined>(undefined);
   const messagesQuery = useMessages(conversation?.id);
+  const { fetchNextPage, hasNextPage, isFetchingNextPage } = messagesQuery;
   const messages = useMemo(() => messagesQuery.data?.messages ?? [], [messagesQuery.data]);
+  const loadOlderMessages = useCallback(() => {
+    if (hasNextPage && !isFetchingNextPage) {
+      void fetchNextPage();
+    }
+  }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
+  const visibleTypingUsers = useMemo(
+    () => typingUsers.filter((id) => id !== currentUser?.id),
+    [currentUser?.id, typingUsers],
+  );
 
   useEffect(() => {
     if (!conversation) return;
     const socket = getSocket();
     if (!socket.connected) socket.connect();
-    socket.emit('conversation:join', { conversationId: conversation.id });
+    const joinConversation = () => {
+      socket.emit('conversation:join', { conversationId: conversation.id });
+    };
+    joinConversation();
+    socket.on('connect', joinConversation);
     return () => {
+      socket.off('connect', joinConversation);
       socket.emit('conversation:leave', { conversationId: conversation.id });
     };
   }, [conversation?.id]);
 
   useEffect(() => {
     const socket = getSocket();
-    const onNew = ({ message }: { message: ChatMessage }) => {
-      queryClient.setQueryData(conversationKeys.messages(message.conversationId), (old: any) => appendOrReplaceMessage(old, message));
-    };
-    const onUpdated = ({ message }: { message: ChatMessage }) => {
-      queryClient.setQueryData(conversationKeys.messages(message.conversationId), (old: any) => updateMessage(old, message));
-    };
-    const onDeleted = ({ conversationId, messageId, deletedAt }: { conversationId: string; messageId: string; deletedAt: string }) => {
-      queryClient.setQueryData(conversationKeys.messages(conversationId), (old: any) =>
-        updateMessage(old, { id: messageId, conversationId, deletedAt, content: 'Message deleted' } as ChatMessage),
-      );
-    };
     const onTyping = ({ conversationId, userId, isTyping }: { conversationId: string; userId: string; isTyping: boolean }) => {
       setTyping(conversationId, userId, isTyping);
     };
-    socket.on('message:new', onNew);
-    socket.on('message:updated', onUpdated);
-    socket.on('message:deleted', onDeleted);
     socket.on('typing:update', onTyping);
     return () => {
-      socket.off('message:new', onNew);
-      socket.off('message:updated', onUpdated);
-      socket.off('message:deleted', onDeleted);
       socket.off('typing:update', onTyping);
     };
-  }, [queryClient, setTyping]);
+  }, [setTyping]);
 
   if (!conversation) {
     return (
@@ -82,8 +85,7 @@ export function ChatDetail({ conversation }: { conversation?: ConversationSummar
     typingTimer.current = window.setTimeout(() => socket.emit('typing:stop', { conversationId: conversation.id }), 900);
   }
 
-  function send(event: FormEvent) {
-    event.preventDefault();
+  function submitMessage() {
     if (!content.trim() || !conversation || !currentUser) return;
     const tempId = makeTempId();
     const optimistic: ChatMessage = {
@@ -102,10 +104,23 @@ export function ChatDetail({ conversation }: { conversation?: ConversationSummar
     queryClient.setQueryData(conversationKeys.messages(conversation.id), (old: any) => appendOrReplaceMessage(old, optimistic));
     setContent('');
     getSocket().emit('message:send', { conversationId: conversation.id, content: optimistic.content, tempId }, (ack) => {
-      if (!ack.ok) {
+      if (ack.ok) {
+        queryClient.setQueryData(conversationKeys.messages(conversation.id), (old: any) => appendOrReplaceMessage(old, ack.message));
+      } else {
         queryClient.setQueryData(conversationKeys.messages(conversation.id), (old: any) => removeTempMessage(old, tempId));
       }
     });
+  }
+
+  function send(event: FormEvent) {
+    event.preventDefault();
+    submitMessage();
+  }
+
+  function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    submitMessage();
   }
 
   return (
@@ -122,12 +137,12 @@ export function ChatDetail({ conversation }: { conversation?: ConversationSummar
       </header>
       <MessageList
         messages={messages}
-        hasOlder={Boolean(messagesQuery.hasNextPage)}
-        isLoadingOlder={messagesQuery.isFetchingNextPage}
-        loadOlder={() => messagesQuery.fetchNextPage()}
+        hasOlder={Boolean(hasNextPage)}
+        isLoadingOlder={isFetchingNextPage}
+        loadOlder={loadOlderMessages}
       />
       <AnimatePresence>
-        {typingUsers.filter((id) => id !== currentUser?.id).length > 0 ? (
+        {visibleTypingUsers.length > 0 ? (
           <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="px-5 pb-1 text-xs text-[var(--muted)]">
             Someone is typing...
           </motion.p>
@@ -144,9 +159,7 @@ export function ChatDetail({ conversation }: { conversation?: ConversationSummar
               setContent(event.target.value);
               emitTyping();
             }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) send(event);
-            }}
+            onKeyDown={handleComposerKeyDown}
             rows={1}
             maxLength={4000}
             placeholder="Send a soft little message..."
@@ -159,37 +172,4 @@ export function ChatDetail({ conversation }: { conversation?: ConversationSummar
       </form>
     </section>
   );
-}
-
-function appendOrReplaceMessage(old: any, message: ChatMessage) {
-  if (!old?.pages) return old;
-  const pages: Paginated<ChatMessage>[] = structuredClone(old.pages);
-  const lastPage = pages[pages.length - 1];
-  if (!lastPage) return old;
-  for (const page of pages) {
-    const index = page.data.findIndex((item) => item.id === message.id || (message.tempId && item.tempId === message.tempId));
-    if (index >= 0) {
-      page.data[index] = { ...message, pending: false };
-      return { ...old, pages };
-    }
-  }
-  lastPage.data.push({ ...message, pending: false });
-  return { ...old, pages };
-}
-
-function updateMessage(old: any, message: ChatMessage) {
-  if (!old?.pages) return old;
-  const pages: Paginated<ChatMessage>[] = structuredClone(old.pages);
-  for (const page of pages) {
-    const index = page.data.findIndex((item) => item.id === message.id);
-    if (index >= 0) page.data[index] = { ...page.data[index], ...message };
-  }
-  return { ...old, pages };
-}
-
-function removeTempMessage(old: any, tempId: string) {
-  if (!old?.pages) return old;
-  const pages: Paginated<ChatMessage>[] = structuredClone(old.pages);
-  for (const page of pages) page.data = page.data.filter((item) => item.tempId !== tempId);
-  return { ...old, pages };
 }

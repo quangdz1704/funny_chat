@@ -25,15 +25,15 @@ export function MessageList({
     overscan: 10,
   });
   const virtualItems = rowVirtualizer.getVirtualItems();
+  const firstVirtualIndex = virtualItems[0]?.index;
 
   useEffect(() => {
-    const first = virtualItems[0];
-    if (first?.index === 0 && hasOlder && !isLoadingOlder) loadOlder();
-  }, [virtualItems, hasOlder, isLoadingOlder, loadOlder]);
+    if (firstVirtualIndex === 0 && hasOlder && !isLoadingOlder) loadOlder();
+  }, [firstVirtualIndex, hasOlder, isLoadingOlder, loadOlder]);
 
   useEffect(() => {
     const el = parentRef.current;
-    if (!el) return;
+    if (!el || messages.length === 0) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (distanceFromBottom < 220) rowVirtualizer.scrollToIndex(messages.length - 1, { align: 'end' });
     else setShowJump(true);

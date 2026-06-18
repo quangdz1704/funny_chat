@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { ConversationSummary } from '@funny-chat/shared';
-import { getSocket } from '../../lib/socket';
+import type { ChatMessage, ConversationSummary } from '@funny-chat/shared';
+import { closeSocket, getSocket } from '../../lib/socket';
 import { useSessionStore } from '../../store/session';
 import { useUIStore } from '../../store/ui';
 import { ChatDetail } from './ChatDetail';
@@ -10,6 +10,7 @@ import { GroupInfoDrawer } from './GroupInfoDrawer';
 import { ProfileModal } from './ProfileModal';
 import { Sidebar } from './Sidebar';
 import { conversationKeys, useConversations } from './queries';
+import { appendOrReplaceMessage, updateMessage } from './messageCache';
 
 export function ChatApp() {
   const queryClient = useQueryClient();
@@ -30,13 +31,39 @@ export function ChatApp() {
         return next.sort((a, b) => Number(b.isPinned) - Number(a.isPinned) || new Date(b.lastMessageAt ?? b.updatedAt).getTime() - new Date(a.lastMessageAt ?? a.updatedAt).getTime());
       });
       if (!activeId) setActive(conversation.id);
+      if (conversation.id === activeId) {
+        void queryClient.invalidateQueries({ queryKey: conversationKeys.messages(conversation.id) });
+      }
     };
+    const onNewMessage = ({ message }: { message: ChatMessage }) => {
+      queryClient.setQueryData(conversationKeys.messages(message.conversationId), (old: any) => appendOrReplaceMessage(old, message));
+    };
+    const onUpdatedMessage = ({ message }: { message: ChatMessage }) => {
+      queryClient.setQueryData(conversationKeys.messages(message.conversationId), (old: any) => updateMessage(old, message));
+    };
+    const onDeletedMessage = ({ conversationId, messageId, deletedAt }: { conversationId: string; messageId: string; deletedAt: string }) => {
+      queryClient.setQueryData(conversationKeys.messages(conversationId), (old: any) =>
+        updateMessage(old, { id: messageId, conversationId, deletedAt, content: 'Message deleted' } as ChatMessage),
+      );
+    };
+    const onPresenceUpdate = () => queryClient.invalidateQueries({ queryKey: conversationKeys.all });
     socket.on('conversation:update', onConversationUpdate);
-    socket.on('presence:update', () => queryClient.invalidateQueries({ queryKey: conversationKeys.all }));
+    socket.on('message:new', onNewMessage);
+    socket.on('message:updated', onUpdatedMessage);
+    socket.on('message:deleted', onDeletedMessage);
+    socket.on('presence:update', onPresenceUpdate);
     return () => {
       socket.off('conversation:update', onConversationUpdate);
+      socket.off('message:new', onNewMessage);
+      socket.off('message:updated', onUpdatedMessage);
+      socket.off('message:deleted', onDeletedMessage);
+      socket.off('presence:update', onPresenceUpdate);
     };
   }, [activeId, queryClient, setActive, user]);
+
+  useEffect(() => {
+    return () => closeSocket();
+  }, []);
 
   useEffect(() => {
     if (!activeId && conversations[0]) setActive(conversations[0].id);

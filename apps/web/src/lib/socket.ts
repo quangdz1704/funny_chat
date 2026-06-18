@@ -4,6 +4,7 @@ import { useSessionStore } from '../store/session';
 
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL ?? 'http://localhost:4000';
 let socket: Socket<ServerToClientEvents, ClientToServerEvents> | undefined;
+let socketToken: string | undefined;
 
 export function getSocket() {
   const token = useSessionStore.getState().tokens?.accessToken;
@@ -15,6 +16,13 @@ export function getSocket() {
       reconnectionAttempts: Infinity,
       reconnectionDelayMax: 5000,
     });
+    socketToken = token;
+  } else if (socketToken !== token) {
+    const shouldReconnect = socket.connected || socket.active;
+    socket.disconnect();
+    socket.auth = { token };
+    socketToken = token;
+    if (shouldReconnect && token) socket.connect();
   }
   socket.auth = { token };
   return socket;
@@ -23,4 +31,5 @@ export function getSocket() {
 export function closeSocket() {
   socket?.disconnect();
   socket = undefined;
+  socketToken = undefined;
 }

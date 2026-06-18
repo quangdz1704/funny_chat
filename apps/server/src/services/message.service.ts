@@ -36,14 +36,24 @@ export async function createMessage(
   await assertMember(input.conversationId, userId);
   const content = sanitizeMessageContent(input.content);
   let message = await MessageModel.findOne({ conversationId: input.conversationId, tempId: input.tempId });
+  let createdMessage = false;
   if (!message) {
-    message = await MessageModel.create({
-      conversationId: input.conversationId,
-      senderId: userId,
-      content,
-      tempId: input.tempId,
-      replyToId: input.replyToId ? new Types.ObjectId(input.replyToId) : undefined,
-    });
+    try {
+      message = await MessageModel.create({
+        conversationId: input.conversationId,
+        senderId: userId,
+        content,
+        tempId: input.tempId,
+        replyToId: input.replyToId ? new Types.ObjectId(input.replyToId) : undefined,
+      });
+      createdMessage = true;
+    } catch (error) {
+      if (!isDuplicateKeyError(error)) throw error;
+      message = await MessageModel.findOne({ conversationId: input.conversationId, tempId: input.tempId });
+      if (!message) throw error;
+    }
+  }
+  if (createdMessage) {
     await ConversationModel.updateOne(
       { _id: input.conversationId },
       {
@@ -67,6 +77,10 @@ export async function createMessage(
   }
   const sender = await UserModel.findById(userId);
   return serializeMessage(message, sender ?? undefined);
+}
+
+function isDuplicateKeyError(error: unknown) {
+  return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 11000);
 }
 
 export async function editMessage(userId: string, input: { conversationId: string; messageId: string; content: string }) {
